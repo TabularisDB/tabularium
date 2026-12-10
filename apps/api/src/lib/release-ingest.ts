@@ -1,5 +1,5 @@
 import { ulid } from 'ulid'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import { db } from '$db'
 import { plugins, releases, releaseAssets } from '$db/schema'
 import { inferPlatformKey, type NormalizedRelease } from './webhook'
@@ -96,8 +96,22 @@ export async function persistRelease(
     })
     .onConflictDoUpdate({ target: [releases.pluginId, releases.version], set })
 
-  if (!plugin.latestVersion || compareSemver(version, plugin.latestVersion) > 0) {
-    await db.update(plugins).set({ latestVersion: version, updatedAt: Date.now() }).where(eq(plugins.id, plugin.id))
+  // The caller may have read the plugin before a forge fetch. Only advance
+  // latestVersion if another ingest has not changed it since that read.
+  let latestVersion = plugin.latestVersion
+  while (!latestVersion || compareSemver(version, latestVersion) > 0) {
+    await db
+      .update(plugins)
+      .set({ latestVersion: version, updatedAt: Date.now() })
+      .where(
+        and(
+          eq(plugins.id, plugin.id),
+          latestVersion ? eq(plugins.latestVersion, latestVersion) : isNull(plugins.latestVersion),
+        ),
+      )
+    const current = await db.query.plugins.findFirst({ where: { id: plugin.id }, columns: { latestVersion: true } })
+    if (!current) break
+    latestVersion = current.latestVersion
   }
 
   await cache().del(latestCacheKey(plugin.id))
@@ -228,6 +242,7 @@ export async function refreshManifestAtRelease(
   tag: string,
   version: string,
   assets: Array<{ name: string; url: string }> = [],
+  opts: { onlyIfLatest?: boolean } = {},
 ): Promise<{ sha: string; raw: string; readme: string | null; minRuntimeVersion: string | null } | null> {
   const ref = parseRepoUrl(plugin.repoUrl)
   if (!ref) return null
@@ -337,7 +352,7 @@ export async function refreshManifestAtRelease(
 
   try {
     const patch = manifestPatch(manifest, { pluginId: plugin.id, repoBase: rawContentBase(ref, tag), version })
-    await applyManifestToPlugin(plugin.id, patch)
+    await applyManifestToPlugin(plugin.id, patch, opts)
     await cache().del(latestCacheKey(plugin.id))
     const sha = manifestSha256(manifest.raw)
     log.info({ slug: plugin.id, version }, 'manifest refreshed at release')

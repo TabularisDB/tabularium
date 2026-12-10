@@ -1,14 +1,19 @@
 import { Elysia, t } from 'elysia'
+import { and, eq } from 'drizzle-orm'
 import { authMiddleware } from '$middleware/auth'
 import { rateLimit } from '$middleware/rate-limit'
 import { db } from '$db'
+import { releases } from '$db/schema'
 import { recordAudit, actorFromUser } from '$lib/audit'
 import { parseRepoUrl } from '$lib/providers'
 import { fetchLatestRelease } from '$lib/release-fetch'
-import { persistRelease, hashReleaseAssetsAsync } from '$lib/release-ingest'
-import { InvalidVersionError } from '$lib/semver'
+import { persistRelease, hashReleaseAssetsAsync, refreshManifestAtRelease } from '$lib/release-ingest'
+import { compareSemver, InvalidVersionError, tagToVersion } from '$lib/semver'
 import { getValidAccessToken, OAuthExpiredError, UpstreamUnauthorizedError, reauthErrorBody } from '$lib/oauth-tokens'
 import { rehashRelease } from '$lib/rehash'
+import { logger } from '$lib/logger'
+
+const log = logger.child({ module: 'author-refetch' })
 
 export default new Elysia()
   .use(authMiddleware)
@@ -36,11 +41,9 @@ export default new Elysia()
         set.status = 403
         return { error: 'Only the plugin owner can re-hash this release' }
       }
-      // No version on disk yet → try to pull the latest release directly from
-      // the forge. Useful right after submit, when the webhook hasn't fired or
-      // the forge sent the release event before assets were uploaded.
       const version = body.version ?? plugin.latestVersion
-      if (!version) {
+      // Refetch sends an empty body. Explicit rehash requests use the stored release.
+      if (!version || (body.version === undefined && body.force === undefined)) {
         const ref = parseRepoUrl(plugin.repoUrl)
         if (!ref) {
           set.status = 422
@@ -71,7 +74,9 @@ export default new Elysia()
             set.status = 401
             return reauthErrorBody(e)
           }
-          fetched = null
+          log.warn({ err: e, slug: plugin.id }, 'fetch latest release failed')
+          set.status = 502
+          return { error: 'Could not fetch the latest release from the forge' }
         }
         if (!fetched || !fetched.published) {
           set.status = 404
@@ -80,10 +85,14 @@ export default new Elysia()
         let fetchedVersion: string
         let assetMap: Awaited<ReturnType<typeof persistRelease>>['assetMap']
         try {
-          ;({ version: fetchedVersion, assetMap } = await persistRelease(
-            { id: plugin.id, latestVersion: plugin.latestVersion },
-            fetched,
-          ))
+          fetchedVersion = tagToVersion(fetched.tag)
+          if (plugin.latestVersion && compareSemver(fetchedVersion, plugin.latestVersion) < 0) {
+            set.status = 409
+            return {
+              error: `The latest forge release (${fetchedVersion}) is older than the registry release (${plugin.latestVersion})`,
+            }
+          }
+          ;({ assetMap } = await persistRelease(plugin, fetched))
         } catch (err) {
           if (err instanceof InvalidVersionError) {
             set.status = 422
@@ -91,14 +100,21 @@ export default new Elysia()
           }
           throw err
         }
-        queueMicrotask(() =>
-          hashReleaseAssetsAsync(
-            { id: plugin.id, ownerId: plugin.ownerId, repoUrl: plugin.repoUrl },
-            fetched,
-            assetMap,
-            fetchedVersion,
-          ),
-        )
+        queueMicrotask(() => hashReleaseAssetsAsync(plugin, fetched, assetMap, fetchedVersion))
+        const manifest = await refreshManifestAtRelease(plugin, fetched.tag, fetchedVersion, fetched.assets, {
+          onlyIfLatest: true,
+        })
+        if (manifest) {
+          await db
+            .update(releases)
+            .set({
+              manifestSha256: manifest.sha,
+              manifestRaw: manifest.raw,
+              readme: manifest.readme ?? undefined,
+              minRuntimeVersion: manifest.minRuntimeVersion,
+            })
+            .where(and(eq(releases.pluginId, plugin.id), eq(releases.version, fetchedVersion)))
+        }
         await recordAudit({
           ...actorFromUser(user, request),
           action: 'plugin.rehash',
@@ -127,9 +143,9 @@ export default new Elysia()
     {
       detail: {
         tags: ['Plugins'],
-        summary: 'Re-hash release assets (plugin owner)',
+        summary: 'Sync the latest forge release or re-hash stored release assets (plugin owner)',
         description:
-          'Re-fetches every asset of the given (or latest) release and updates `sha256` + `size`. Useful when the original webhook fetch raced asset upload. Set `force: true` to re-hash assets that already have a sha256. Authenticated plugin owners only; rate-limited to 1/min per plugin.',
+          'An empty body syncs the latest published release from the forge. Set `version` to re-hash a stored release, or set `force` without `version` to re-hash the latest stored release. `force: true` includes assets that already have a sha256. Authenticated plugin owners only; rate-limited to 1/min per plugin.',
         operationId: 'authorRehashRelease',
         security: [{ bearerAuth: [] }, { cookieAuth: [] }],
       },
@@ -156,8 +172,10 @@ export default new Elysia()
         401: t.Object({ error: t.String(), reauthFor: t.String() }),
         403: t.Object({ error: t.String() }),
         404: t.Object({ error: t.String() }),
+        409: t.Object({ error: t.String() }),
         412: t.Object({ error: t.String() }),
         422: t.Object({ error: t.String() }),
+        502: t.Object({ error: t.String() }),
       },
     },
   )

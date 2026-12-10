@@ -3,11 +3,18 @@ import { db } from '$db'
 import { plugins } from '$db/schema'
 import { publisherTokenMiddleware } from '$middleware/publisher-token'
 import { hasScope } from '$lib/publisher-tokens'
-import { parseRepoUrl } from '$lib/providers'
-import { ManifestValidationError, parseManifestText, rawContentBase } from '$lib/manifest'
+import { parseRepoUrl, type RepoRef } from '$lib/providers'
+import {
+  fetchReadmeAtTag,
+  ManifestValidationError,
+  parseManifestText,
+  rawContentBase,
+  type Manifest,
+} from '$lib/manifest'
 import {
   manifestPatch,
   applyManifestToPlugin,
+  readmePayloadOf,
   assertManifestVersionMatches,
   ManifestVersionMismatchError,
 } from '$lib/manifest-apply'
@@ -48,6 +55,22 @@ function makeWebhookSecret(): string {
   return Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('')
+}
+
+async function resolvePublishedReadme(ref: RepoRef, requestedTag: string, raw: string, parsed: Manifest) {
+  const signal = AbortSignal.timeout(5_000)
+  const alternateTag = requestedTag.startsWith('v') ? requestedTag.slice(1) : `v${requestedTag}`
+  for (const tag of [requestedTag, alternateTag]) {
+    const readme = await fetchReadmeAtTag(null, ref, tag, parsed, signal)
+    if (readme.readmeMarkdown || readme.readmeLocales) {
+      return { manifest: { raw, parsed, ...readme }, repoBase: rawContentBase(ref, tag) }
+    }
+  }
+  const versionTag = requestedTag.startsWith('v') ? requestedTag : alternateTag
+  return {
+    manifest: { raw, parsed, readmeMarkdown: null, readmeLocales: null },
+    repoBase: rawContentBase(ref, versionTag),
+  }
 }
 
 export default new Elysia().use(publisherTokenMiddleware).post(
@@ -157,6 +180,7 @@ export default new Elysia().use(publisherTokenMiddleware).post(
 
       const version = body.version.replace(/^v/, '')
       const tag = body.version.startsWith('v') ? body.version : `v${version}`
+      const { manifest, repoBase } = await resolvePublishedReadme(ref, body.version, body.manifest, parsed)
       const normalized: NormalizedRelease = {
         repoUrl: body.repoUrl,
         published: true,
@@ -166,16 +190,14 @@ export default new Elysia().use(publisherTokenMiddleware).post(
       const { assetMap } = await persistRelease({ id: slug, latestVersion: null }, normalized, {
         manifestSha256: manifestSha256(body.manifest),
         manifestRaw: body.manifest,
+        readme: readmePayloadOf(manifest) ?? undefined,
         minRuntimeVersion: parsed.min_runtime_version ?? null,
       })
 
       // Apply manifest fields (category, tags, icon, extensions, …) to the
       // freshly-created plugin row.
-      const patch = manifestPatch(
-        { raw: body.manifest, parsed, readmeMarkdown: null, readmeLocales: null },
-        { pluginId: slug, repoBase: rawContentBase(ref, tag), version },
-      )
-      await applyManifestToPlugin(slug, patch)
+      const patch = manifestPatch(manifest, { pluginId: slug, repoBase, version })
+      await applyManifestToPlugin(slug, patch, { onlyIfLatest: true })
 
       void hashReleaseAssetsAsync(
         { id: slug, ownerId: publisher.userId, repoUrl: body.repoUrl },
@@ -261,6 +283,7 @@ export default new Elysia().use(publisherTokenMiddleware).post(
 
     const version = body.version.replace(/^v/, '')
     const tag = body.version.startsWith('v') ? body.version : `v${version}`
+    const { manifest, repoBase } = await resolvePublishedReadme(ref, body.version, body.manifest, parsed)
     const normalized: NormalizedRelease = {
       repoUrl: existing.repoUrl,
       published: true,
@@ -273,15 +296,13 @@ export default new Elysia().use(publisherTokenMiddleware).post(
       {
         manifestSha256: manifestSha256(body.manifest),
         manifestRaw: body.manifest,
+        readme: readmePayloadOf(manifest) ?? undefined,
         minRuntimeVersion: parsed.min_runtime_version ?? null,
       },
     )
 
-    const patch = manifestPatch(
-      { raw: body.manifest, parsed, readmeMarkdown: null, readmeLocales: null },
-      { pluginId: slug, repoBase: rawContentBase(ref, tag), version },
-    )
-    await applyManifestToPlugin(slug, patch)
+    const patch = manifestPatch(manifest, { pluginId: slug, repoBase, version })
+    await applyManifestToPlugin(slug, patch, { onlyIfLatest: true })
 
     void hashReleaseAssetsAsync(
       { id: slug, ownerId: publisher.userId, repoUrl: existing.repoUrl },

@@ -310,8 +310,9 @@ export async function fetchReadmeAtTag(
   ref: RepoRef,
   tag: string,
   parsed: Manifest,
+  signal?: AbortSignal,
 ): Promise<{ readmeMarkdown: string | null; readmeLocales: ReadmeMap | null }> {
-  return resolveReadme(accessToken ? fetcherFor(accessToken, ref, tag) : makePublicRawFetcher(ref, tag), parsed)
+  return resolveReadme(accessToken ? fetcherFor(accessToken, ref, tag) : makePublicRawFetcher(ref, tag, signal), parsed)
 }
 
 // Unauthenticated read from the forge's raw-content host. A README in a public
@@ -319,15 +320,22 @@ export async function fetchReadmeAtTag(
 // plugin whose owner has no usable OAuth token left. A private repo answers
 // 404 here, which the caller treats as "nothing to recover" rather than an
 // error.
-function makePublicRawFetcher(ref: RepoRef, tag: string): FileFetcher {
+function makePublicRawFetcher(ref: RepoRef, tag: string, signal?: AbortSignal): FileFetcher {
   const base = rawContentBase(ref, tag)
   return async (path) => {
-    const res = await fetch(base + path.split('/').map(encodeURIComponent).join('/'))
-    if (!res.ok) return null
-    const len = Number(res.headers.get('content-length') ?? 0)
-    if (len > MAX_README_BYTES) throw new Error(`${path} exceeds size cap`)
-    const text = await res.text()
-    return { content: text, bytes: new TextEncoder().encode(text).length }
+    const segments = path.split('/')
+    if (segments.includes('..') || signal?.aborted) return null
+    const res = await fetch(base + segments.map(encodeURIComponent).join('/'), { redirect: 'manual', signal })
+    if (!res.ok || !res.body) return null
+    const decoder = new TextDecoder()
+    let content = ''
+    let bytes = 0
+    for await (const chunk of res.body) {
+      bytes += chunk.byteLength
+      if (bytes > MAX_README_BYTES) throw new Error(`${path} exceeds size cap`)
+      content += decoder.decode(chunk, { stream: true })
+    }
+    return { content: content + decoder.decode(), bytes }
   }
 }
 

@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { db } from '$db'
 import { plugins } from '$db/schema'
 import { resolveAbsolute } from './url'
@@ -119,13 +119,22 @@ export function manifestPatch(
   return patch
 }
 
-export async function applyManifestToPlugin(slug: string, patch: PluginManifestUpdate): Promise<void> {
+export async function applyManifestToPlugin(
+  slug: string,
+  patch: PluginManifestUpdate,
+  opts: { onlyIfLatest?: boolean } = {},
+): Promise<void> {
   // The slug is the URL identity and stays immutable. `name` is just the
   // display string — owners control it via the manifest. The old anti-phishing
   // guard that froze the name post-approval did more harm than help (most
   // plugins were stuck on a repo-derived label that the manifest never
   // matched), so it's gone.
-  await db.update(plugins).set(patch).where(eq(plugins.id, slug))
+  const latest =
+    opts.onlyIfLatest && patch.manifestVersion ? eq(plugins.latestVersion, patch.manifestVersion) : undefined
+  await db
+    .update(plugins)
+    .set(patch)
+    .where(and(eq(plugins.id, slug), latest))
   // The first ingested manifest is what puts a plugin in the catalog, so it
   // may be the moment a matching request ships.
   if (patch.manifestVersion) await fulfillRequestForPlugin(slug)
