@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'bun:test'
+import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test'
 import { clearDb, buildApp, makeUser, makePlugin } from '../helpers'
 import { signJwt } from '../../src/lib/jwt'
 import { createPublisherToken, hasScope } from '../../src/lib/publisher-tokens'
@@ -146,6 +146,18 @@ describe('GET/POST/DELETE /api/auth/me/tokens', () => {
 
 describe('POST /api/publish/:slug', () => {
   beforeEach(clearDb)
+  const readmes = new Map<string, string>()
+  let fetchMock: ReturnType<typeof spyOn>
+
+  beforeEach(() => {
+    readmes.clear()
+    fetchMock = spyOn(globalThis, 'fetch').mockImplementation((async (request: RequestInfo | URL) => {
+      const url = request instanceof Request ? request.url : String(request)
+      const markdown = readmes.get(url)
+      return markdown ? new Response(markdown) : new Response(null, { status: 404 })
+    }) as typeof fetch)
+  })
+  afterEach(() => fetchMock.mockRestore())
 
   const MANIFEST = JSON.stringify({
     name: 'alpha',
@@ -187,6 +199,39 @@ describe('POST /api/publish/:slug', () => {
     const plugin = await db.query.plugins.findFirst({ where: { id: 'alpha' } })
     expect(plugin?.ownerId).toBe(u.id)
     expect(plugin?.category).toBe('misc')
+  })
+
+  it('captures public tag READMEs on claim and update and preserves the newer plugin README', async () => {
+    const owner = await makeUser()
+    const { token } = await createPublisherToken({ userId: owner.id, name: 'CI', scopes: ['publish:*'] })
+    for (const [version, tag] of [
+      ['1.2.3', 'v1.2.3'],
+      ['1.2.4', '1.2.4'],
+      ['1.2.2', 'v1.2.2'],
+    ]) {
+      readmes.set(`https://raw.githubusercontent.com/u/alpha/${tag}/docs/README.md`, `# Docs ${version}`)
+      const res = await pubFetch('alpha', token, {
+        manifest: JSON.stringify({ name: 'alpha', version, readme: 'docs/README.md' }),
+        version,
+        assets: [],
+        repoUrl: 'https://github.com/u/alpha',
+      })
+      expect(res.status).toBe(200)
+    }
+
+    const app = await buildApp()
+    const plugin = await app.handle(new Request('http://localhost/api/plugins/alpha'))
+    expect(await plugin.json()).toMatchObject({
+      latestVersion: '1.2.4',
+      readmeHtml: expect.stringContaining('Docs 1.2.4'),
+    })
+    for (const version of ['1.2.2', '1.2.3', '1.2.4']) {
+      const release = await app.handle(new Request(`http://localhost/api/plugins/alpha/releases/${version}/readme`))
+      expect(await release.json()).toMatchObject({
+        captured: true,
+        readmeHtml: expect.stringContaining(`Docs ${version}`),
+      })
+    }
   })
 
   it('keeps identity, URLs and release resolution stable across display-name changes', async () => {

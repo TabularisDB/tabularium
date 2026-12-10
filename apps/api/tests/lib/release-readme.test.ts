@@ -175,6 +175,15 @@ describe('persistRelease — manifest fields reach the release row', () => {
     const row = await db.query.releases.findFirst({ where: { pluginId: plugin.id, version: '1.0.0' } })
     expect(row?.minRuntimeVersion).toBe('0.20.0')
   })
+
+  it('keeps the newest release when a slower ingest uses an older plugin snapshot', async () => {
+    const user = await makeUser()
+    const plugin = await makePlugin(user.id, { id: 'alpha' })
+    await persistRelease(plugin, { ...sampleRelease, tag: 'v1.2.4' })
+    await persistRelease(plugin, { ...sampleRelease, tag: 'v1.2.3' })
+    expect((await db.query.plugins.findFirst({ where: { id: plugin.id } }))?.latestVersion).toBe('1.2.4')
+    expect(await db.query.releases.findFirst({ where: { pluginId: plugin.id, version: '1.2.3' } })).toBeDefined()
+  })
 })
 
 describe('fetchReadmeAtTag — unauthenticated fallback', () => {
