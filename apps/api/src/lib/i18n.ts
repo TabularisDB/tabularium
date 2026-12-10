@@ -1,6 +1,6 @@
 import { getSetting, isSettingsInitialized } from './settings'
 
-export const SUPPORTED_LOCALES = ['en', 'de', 'es', 'fr', 'it', 'zh-CN'] as const
+export const SUPPORTED_LOCALES = ['en', 'de', 'es', 'fr', 'it', 'zh-CN', 'id'] as const
 export type Locale = (typeof SUPPORTED_LOCALES)[number]
 
 export const DEFAULT_LOCALE: Locale = 'en'
