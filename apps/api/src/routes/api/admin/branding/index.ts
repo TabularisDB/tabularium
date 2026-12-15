@@ -19,6 +19,7 @@ const localeSchema = t.Union([
   t.Literal('fr'),
   t.Literal('it'),
   t.Literal('zh-CN'),
+  t.Literal('id'),
 ])
 
 const translationMapSchema = t.Object({
@@ -28,6 +29,7 @@ const translationMapSchema = t.Object({
   fr: t.Optional(t.Nullable(t.String())),
   it: t.Optional(t.Nullable(t.String())),
   'zh-CN': t.Optional(t.Nullable(t.String())),
+  id: t.Optional(t.Nullable(t.String())),
 })
 
 const themeSchema = t.Union([t.Literal('default'), t.Literal('tabularis')])

@@ -8,6 +8,7 @@ const localeSchema = t.Union([
   t.Literal('fr'),
   t.Literal('it'),
   t.Literal('zh-CN'),
+  t.Literal('id'),
 ])
 
 export default new Elysia().get('/', () => getI18nConfig(), {

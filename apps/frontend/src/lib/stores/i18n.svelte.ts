@@ -1,7 +1,7 @@
 import { eden } from '$lib/eden'
 import { setLocale, getLocale, locales, localStorageKey } from '$lib/paraglide/runtime'
 
-export type Locale = 'en' | 'de' | 'es' | 'fr' | 'it' | 'zh-CN'
+export type Locale = 'en' | 'de' | 'es' | 'fr' | 'it' | 'zh-CN' | 'id'
 
 export type I18nConfig = {
   defaultLocale: Locale
@@ -86,4 +86,5 @@ export const LOCALE_LABELS: Record<Locale, string> = {
   fr: 'Français',
   it: 'Italiano',
   'zh-CN': '中文',
+  id: 'Bahasa Indonesia',
 }

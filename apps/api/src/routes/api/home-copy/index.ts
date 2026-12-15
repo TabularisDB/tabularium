@@ -8,6 +8,7 @@ const translationsSchema = t.Object({
   fr: t.Optional(t.String()),
   it: t.Optional(t.String()),
   'zh-CN': t.Optional(t.String()),
+  id: t.Optional(t.String()),
 })
 
 const pairSchema = t.Object({ title: translationsSchema, body: translationsSchema })

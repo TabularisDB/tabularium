@@ -16,6 +16,7 @@ title: "Languages"
 | `fr` | Français |
 | `it` | Italiano |
 | `zh-CN` | 中文 |
+| `id` | Bahasa Indonesia |
 
 The UI strings are managed by [Paraglide JS](https://inlang.com/m/gerre34r/library-inlang-paraglideJs) — translations live in `apps/frontend/messages/<locale>.json`.
 
