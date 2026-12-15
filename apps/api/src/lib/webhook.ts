@@ -11,6 +11,7 @@ const PLATFORM_PATTERNS: Array<[RegExp, string]> = [
 ]
 
 export function inferPlatformKey(filename: string): string | null {
+  if (!/\.(?:zip|tar\.gz)$/i.test(filename)) return null
   for (const [pattern, key] of PLATFORM_PATTERNS) {
     if (pattern.test(filename)) return key
   }

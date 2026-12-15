@@ -150,7 +150,7 @@ export async function hashReleaseAssetsAsync(
       }
       hashed.set(asset.name, { sha256: result.sha256, size: result.size, url: asset.url })
       const platform = inferPlatformKey(asset.name)
-      if (platform && fresh[platform]) {
+      if (platform && fresh[platform]?.url === asset.url) {
         fresh[platform] = { ...fresh[platform], sha256: result.sha256, size: result.size }
       }
     }
